@@ -1,4 +1,4 @@
-tusdotnet is simply configured by running either `UseTus` or `MapTus` on your application builder, depending on whether you want to use endpoint routing or not (see [differences further down](#endpoint-routing-or-middleware))
+tusdotnet is simply configured by running either `UseTus` or `MapTus` on your application builder, depending on whether you want to use endpoint routing or not (see [differences further down](#endpoint-routing-or-middleware)). You can also handle tus requests directly from your own controllers or minimal API endpoints using [`ITusProtocolHandler`](#using-tusdotnet-from-your-own-endpoints).
 
 ```csharp
 
@@ -167,3 +167,92 @@ Advantages to using endpoint routing (`app.MapTus`):
 Advantages to using the middleware (`app.UseTus`):
 * Hybrid upload solutions can be created, i.e. the server can handle non tus requests on the same endpoint.
 * Works on older frameworks than .NET Core 3.1
+
+# Using tusdotnet from your own endpoints
+
+Instead of `UseTus` or `MapTus` the tus protocol can be handled directly from your own controller
+or minimal API endpoint using `ITusProtocolHandler` (.NET Core 3.1 and later):
+
+```csharp
+using tusdotnet;
+using tusdotnet.Extensions;
+using tusdotnet.Interfaces;
+using tusdotnet.Models;
+
+builder.Services
+    .AddTus()
+    .WithConfiguration(provider => new DefaultTusConfiguration
+    {
+        // The configuration is created once per scope so scoped services can be resolved here.
+        Store = provider.GetRequiredService<ITusStore>(),
+    });
+```
+
+`HandleAsync` returns a `TusHandleRequestResult` describing the response. Convert it to the
+response type of your integration using `ToResult()` (minimal APIs, .NET 6 and later) or
+`ToActionResult()` (MVC). Create the `TusEndpointConfiguration` where the route is defined so
+that it matches the endpoint:
+
+```csharp
+// Minimal API
+// The HTTP methods used by the tus protocol.
+var tusMethods = new[] { "POST", "PATCH", "HEAD", "DELETE", "OPTIONS" };
+var filesEndpoint = new TusEndpointConfiguration("/files");
+
+app.MapMethods("/files/{fileId?}", tusMethods,
+    async (HttpContext context, ITusProtocolHandler handler) =>
+    {
+        var result = await handler.HandleAsync(context, filesEndpoint);
+        return result.ToResult();
+    });
+```
+
+```csharp
+// MVC controller
+[ApiController]
+[Route("files")]
+public class TusController : ControllerBase
+{
+    private readonly ITusProtocolHandler _handler;
+    private readonly TusEndpointConfiguration _endpoint = new("/files");
+
+    public TusController(ITusProtocolHandler handler)
+    {
+        _handler = handler;
+    }
+
+    // No HTTP verb restriction is needed as non-tus requests are ignored by ITusProtocolHandler.
+    [Route("{fileId?}")]
+    public async Task<IActionResult> Handle()
+    {
+        var result = await _handler.HandleAsync(HttpContext, _endpoint);
+        return result.ToActionResult();
+    }
+}
+```
+
+The `fileId` route parameter is not passed to the action as the file id is read from the request
+URL by `ITusProtocolHandler` itself.
+
+The `TusEndpointConfiguration` describes the base path of the endpoint and the `UrlPath` must
+match the route the handler is mapped to. The url path in `DefaultTusConfiguration` is not used by
+`ITusProtocolHandler`. Requests that are not valid tus requests are returned with `IsHandled` set
+to `false` and are answered with 404 Not Found when written to the response.
+
+For multiple tus endpoints, create one `TusEndpointConfiguration` for each endpoint where its
+route is defined. No DI registration is needed:
+
+```csharp
+// The HTTP methods used by the tus protocol.
+var tusMethods = new[] { "POST", "PATCH", "HEAD", "DELETE", "OPTIONS" };
+var filesEndpoint = new TusEndpointConfiguration("/files");
+var avatarsEndpoint = new TusEndpointConfiguration("/avatars");
+
+app.MapMethods("/files/{fileId?}", tusMethods,
+    async (HttpContext context, ITusProtocolHandler handler) =>
+        (await handler.HandleAsync(context, filesEndpoint)).ToResult());
+
+app.MapMethods("/avatars/{fileId?}", tusMethods,
+    async (HttpContext context, ITusProtocolHandler handler) =>
+        (await handler.HandleAsync(context, avatarsEndpoint)).ToResult());
+```
